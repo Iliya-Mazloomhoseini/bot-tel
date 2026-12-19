@@ -5,6 +5,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Float,
     Integer,
     String,
     Text,
@@ -105,6 +106,14 @@ class Product(Base):
         BigInteger,
         default=0,
         nullable=False,
+    )
+
+    # Optional USD source prices for automatic Stars/Premium pricing.
+    supplier_price_usd: Mapped[float] = mapped_column(
+        Float, default=0, nullable=False
+    )
+    telegram_price_usd: Mapped[float] = mapped_column(
+        Float, default=0, nullable=False
     )
 
     is_active: Mapped[bool] = mapped_column(
@@ -213,4 +222,20 @@ class Order(Base):
         DateTime(timezone=True),
         default=utcnow,
         nullable=False,
+    )
+
+class PricingSettings(Base):
+    __tablename__ = "novix_pricing_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    margin_percent: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    usd_toman: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    rate_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    rate_source: Mapped[str] = mapped_column(
+        String(100), default="NerkhAra", nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
     )
