@@ -30,8 +30,8 @@ from app.states import AdminFlow, UserFlow
 router = Router()
 logger = logging.getLogger(__name__)
 
-# Buying these needs a verified phone number and a recipient account.
-PHONE_REQUIRED = ("stars", "premium")
+# Every product needs a verified phone number before purchase.
+PHONE_REQUIRED = PRODUCT_TYPES
 RECIPIENT_TYPES = ("stars", "premium")
 
 TYPE_TITLES = {
@@ -55,7 +55,8 @@ STATUS_NAMES = {
     Status.CANCELLED: "🚫 لغوشده",
 }
 
-LINE = "━━━━━━━━━━━━━━━━━━"
+# Divider used in every message. Change it here to restyle the whole bot.
+LINE = "〰️〰️〰️〰️〰️〰️"
 
 RECIPIENT_PATTERN = re.compile(r"^(@?[A-Za-z][A-Za-z0-9_]{4,31}|\d{5,15})$")
 
@@ -75,12 +76,14 @@ def menu(user_id: int):
 def invoice_text(amount: int, title: str, order_id: int) -> str:
     return (
         f"🧾 <b>فاکتور پرداخت {escape(settings.brand)}</b>\n"
-        f"{LINE}\n"
+        f"{LINE}\n\n"
         f"🔖 شماره سفارش: <b>#{order_id}</b>\n"
         f"📦 محصول: {escape(title)}\n\n"
         f"💰 <b>مبلغ قابل پرداخت: {amount:,} تومان</b>\n\n"
+        "<blockquote>"
         f"💳 شماره کارت:\n<code>{escape(settings.card_number)}</code>\n"
-        f"👤 به نام: <b>{escape(settings.card_holder)}</b>\n\n"
+        f"👤 به نام: <b>{escape(settings.card_holder)}</b>"
+        "</blockquote>\n\n"
         "📸 بعد از پرداخت، عکس رسید را همین‌جا بفرست."
     )
 
@@ -99,11 +102,17 @@ def admin_caption(order, user, duplicates: int) -> str:
     username = (
         f"@{escape(user.username)}" if user and user.username else "ندارد"
     )
+    phone = (
+        f"<code>{escape(user.phone)}</code>"
+        if user and user.phone
+        else "ثبت نشده"
+    )
 
     lines = [
         f"🧾 <b>سفارش جدید #{order.id}</b>",
         LINE,
-        f"📦 محصول: {escape(order.product_name)} "
+        "",
+        f"📦 محصول: <b>{escape(order.product_name)}</b> "
         f"({TYPE_TITLES.get(order.product_type, order.product_type)})",
         f"💰 مبلغ: <b>{order.amount_toman:,} تومان</b>",
     ]
@@ -113,21 +122,20 @@ def admin_caption(order, user, duplicates: int) -> str:
 
     lines += [
         "",
-        "👤 <b>مشخصات خریدار</b>",
-        f'نام: <a href="tg://user?id={order.telegram_id}">{name}</a>',
-        f"یوزرنیم: {username}",
-        f"آیدی: <code>{order.telegram_id}</code>",
+        "<blockquote>"
+        "👤 <b>مشخصات خریدار</b>\n"
+        f'نام: <a href="tg://user?id={order.telegram_id}">{name}</a>\n'
+        f"یوزرنیم: {username}\n"
+        f"آیدی: <code>{order.telegram_id}</code>\n"
+        f"📱 شماره: {phone}"
+        "</blockquote>",
     ]
 
-    if user and user.phone:
-        lines.append(f"📱 شماره: <code>{escape(user.phone)}</code>")
-    elif order.product_type in PHONE_REQUIRED:
-        lines.append("📱 شماره: ثبت نشده")
-
     if duplicates:
-        lines.append(
-            f"⚠️ این شماره در {duplicates} حساب دیگر هم ثبت شده!"
-        )
+        lines += [
+            "",
+            f"⚠️ این شماره در {duplicates} حساب دیگر هم ثبت شده!",
+        ]
 
     lines += [
         "",
@@ -198,22 +206,47 @@ async def close_admin_message(bot, order):
 # Start, home, cancel
 # --------------------------------------------------
 
+def welcome_text(need_phone: bool) -> str:
+    text = (
+        f"✨ <b>به {escape(settings.brand)} خوش اومدی</b> ✨\n"
+        f"{LINE}\n\n"
+        "مرجع خرید سریع و امن سرویس‌های تلگرام و اینترنت 🌐\n\n"
+        "<blockquote>"
+        "🚀 VPN پرسرعت با کانفیگ اختصاصی\n"
+        "👑 تلگرام پرمیوم برای حساب خودت\n"
+        "⭐ استارز تلگرام با تحویل سریع\n"
+        "📦 پیگیری لحظه‌ای سفارش‌ها"
+        "</blockquote>\n\n"
+        "⚡ تحویل سریع  •  🔒 پرداخت امن  •  💬 پشتیبانی"
+    )
+
+    if need_phone:
+        text += (
+            "\n\n📱 <b>قدم اول: تأیید شماره</b>\n"
+            "<blockquote>"
+            "برای امنیت خریدها و جلوگیری از کلاهبرداری، شماره و آیدی "
+            "تلگرامت یک‌بار ثبت می‌شود. فقط یک ضربه روی دکمه‌ی "
+            "زیر کافی است 👇"
+            "</blockquote>"
+        )
+    else:
+        text += "\n\n👇 از منوی زیر انتخاب کن:"
+
+    return text
+
+
 @router.message(CommandStart())
 async def start(message: Message, state: FSMContext):
     await state.clear()
-    await services.touch_user(message.from_user)
+    user = await services.touch_user(message.from_user)
 
-    text = (
-        f"✨ <b>به {escape(settings.brand)} خوش اومدی!</b>\n"
-        f"{LINE}\n\n"
-        "🚀 خرید VPN پرسرعت\n"
-        "👑 تلگرام پرمیوم\n"
-        "⭐ استارز تلگرام\n"
-        "📦 پیگیری سفارش‌ها\n\n"
-        "⚡ تحویل سریع | 🔒 پرداخت امن\n\n"
-        "👇 از منوی زیر انتخاب کن:"
-    )
-    keyboard = menu(message.from_user.id)
+    need_phone = not user.phone
+    text = welcome_text(need_phone)
+
+    if need_phone:
+        keyboard = phone_request_kb()
+    else:
+        keyboard = menu(message.from_user.id)
 
     if settings.welcome_image:
         try:
@@ -272,13 +305,14 @@ async def guide(message: Message):
     await message.answer(
         f"📖 <b>راهنمای {escape(settings.brand)}</b>\n"
         f"{LINE}\n\n"
-        "۱️⃣ محصول موردنظرت را انتخاب کن.\n"
-        "۲️⃣ برای استارز و پرمیوم، شماره‌ات را با دکمه‌ی "
-        "رسمی تلگرام تأیید کن.\n"
-        "۳️⃣ مبلغ را کارت‌به‌کارت پرداخت کن و عکس رسید را بفرست.\n"
-        "۴️⃣ بعد از بررسی، کد یا سرویس همین‌جا برایت ارسال می‌شود.\n\n"
+        "<blockquote>"
+        "❶ محصول موردنظرت را انتخاب کن.\n"
+        "❷ شماره‌ات را با دکمه‌ی رسمی تلگرام تأیید کن.\n"
+        "❸ مبلغ را کارت‌به‌کارت پرداخت کن و عکس رسید را بفرست.\n"
+        "❹ بعد از بررسی، کد یا سرویس همین‌جا برایت ارسال می‌شود."
+        "</blockquote>\n\n"
         "💰 همه‌ی قیمت‌ها به تومان است.\n"
-        "📦 وضعیت سفارش‌ها در بخش سفارش‌های من است.",
+        "📦 وضعیت سفارش‌ها در بخش «سفارش‌های من» است.",
         parse_mode="HTML",
         reply_markup=menu(message.from_user.id),
     )
@@ -307,24 +341,30 @@ CATALOG_TEXTS = {
     "vpn": (
         "🚀 <b>فروشگاه VPN</b>\n"
         f"{LINE}\n\n"
+        "<blockquote>"
         "🌐 انتخاب حجم و مدت سرویس\n"
         "🔐 کانفیگ اختصاصی\n"
-        "⚡ تحویل سریع\n\n"
+        "⚡ تحویل سریع"
+        "</blockquote>\n\n"
         "👇 پلن موردنظرت را انتخاب کن:"
     ),
     "stars": (
         "⭐ <b>فروشگاه استارز تلگرام</b>\n"
         f"{LINE}\n\n"
+        "<blockquote>"
         "✨ ارسال مستقیم به حساب تو\n"
-        "🔒 با تأیید شماره‌ی موبایل\n\n"
+        "🔒 با تأیید شماره‌ی موبایل"
+        "</blockquote>\n\n"
         "👇 بسته‌ی موردنظرت را انتخاب کن:"
     ),
     "premium": (
         "👑 <b>فروشگاه تلگرام پرمیوم</b>\n"
         f"{LINE}\n\n"
+        "<blockquote>"
         "✨ انتخاب مدت اشتراک\n"
         "🎁 فعال‌سازی برای حساب موردنظر\n"
-        "🔒 با تأیید شماره‌ی موبایل\n\n"
+        "🔒 با تأیید شماره‌ی موبایل"
+        "</blockquote>\n\n"
         "👇 پلن موردنظرت را انتخاب کن:"
     ),
 }
@@ -422,10 +462,10 @@ async def product_selected(callback: CallbackQuery):
 
     text = (
         f"{icon} <b>{escape(product.name)}</b>\n"
-        f"{LINE}\n"
+        f"{LINE}\n\n"
         f"💰 قیمت: <b>{product.price_toman:,} تومان</b>\n\n"
         f"📝 {escape(product.description or 'بدون توضیحات')}\n\n"
-        "برای خرید، دکمه‌ی پرداخت را بزن."
+        "برای خرید، دکمه‌ی پرداخت را بزن 👇"
     )
 
     try:
@@ -518,10 +558,11 @@ async def pay_start(callback: CallbackQuery, state: FSMContext):
         await callback.message.answer(
             "📱 <b>تأیید شماره‌ی موبایل</b>\n"
             f"{LINE}\n\n"
-            "برای امنیت خریدت و جلوگیری از کلاهبرداری، قبل از "
-            "اولین خرید باید شماره‌ات را تأیید کنی.\n\n"
-            "👇 دکمه‌ی زیر را بزن. شماره فقط از طریق خود تلگرام "
-            "ارسال می‌شود.",
+            "<blockquote>"
+            "برای امنیت خریدت و جلوگیری از کلاهبرداری، شماره و آیدی "
+            "تلگرامت یک‌بار ثبت می‌شود. فقط یک ضربه روی دکمه‌ی "
+            "زیر کافی است 👇"
+            "</blockquote>",
             parse_mode="HTML",
             reply_markup=phone_request_kb(),
         )
@@ -577,8 +618,43 @@ async def got_phone(message: Message, state: FSMContext):
 @router.message(UserFlow.waiting_phone)
 async def phone_other(message: Message):
     await message.answer(
-        "📱 لطفاً با دکمه‌ی «ارسال شماره‌ی من» شمارهات را بفرست.",
+        "📱 لطفاً با دکمه‌ی «ارسال شماره‌ی من» شماره‌ات را بفرست.",
         reply_markup=phone_request_kb(),
+    )
+
+
+# Phone shared from the welcome screen (no purchase in progress).
+@router.message(F.contact)
+async def contact_shared(message: Message):
+    contact = message.contact
+
+    if contact.user_id != message.from_user.id:
+        await message.answer(
+            "❌ فقط شماره‌ی خودت پذیرفته می‌شود. "
+            "با دکمه‌ی «ارسال شماره‌ی من» بفرست.",
+            reply_markup=phone_request_kb(),
+        )
+        return
+
+    phone = services.normalize_phone(contact.phone_number)
+
+    if not services.phone_allowed(phone):
+        await message.answer(
+            "❌ فقط شماره‌های ایران (۹۸+) پذیرفته می‌شوند.\n"
+            "اگر مشکلی داری با پشتیبانی تماس بگیر.",
+            reply_markup=phone_request_kb(),
+        )
+        return
+
+    await services.touch_user(message.from_user)
+    await services.save_phone(message.from_user.id, phone)
+
+    await message.answer(
+        "✅ <b>شماره‌ات تأیید شد!</b>\n"
+        f"{LINE}\n\n"
+        "حالا می‌تونی خرید کنی. از منوی زیر انتخاب کن 👇",
+        parse_mode="HTML",
+        reply_markup=menu(message.from_user.id),
     )
 
 
@@ -791,6 +867,7 @@ async def finish_approval(message: Message, state: FSMContext, order_id, text):
     lines = [
         "🎉 <b>سفارش شما تأیید شد!</b>",
         LINE,
+        "",
         f"{icon} محصول: {escape(order.product_name)}",
         f"🔖 شماره سفارش: #{order.id}",
     ]
@@ -799,7 +876,11 @@ async def finish_approval(message: Message, state: FSMContext, order_id, text):
         lines.append(f"🎯 گیرنده: {escape(order.recipient)}")
 
     if code:
-        lines += ["", "🔑 <b>کد / کانفیگ شما:</b>", f"<code>{escape(code)}</code>"]
+        lines += [
+            "",
+            "🔑 <b>کد / کانفیگ شما:</b>",
+            f"<code>{escape(code)}</code>",
+        ]
 
     if order.product_type == "vpn":
         lines += ["", "📡 دریافت دوباره: /subscription"]
@@ -977,7 +1058,9 @@ async def admin_panel(message: Message):
         "<code>/addproduct نوع | نام | قیمت_تومان | توضیحات</code>\n"
         "نوع: vpn یا stars یا premium\n\n"
         "/products — فهرست محصولات\n"
-        "/pending — سفارش‌های در انتظار",
+        "/pending — سفارش‌های در انتظار\n\n"
+        "🖼 برای گذاشتن بنر خوش‌آمدگویی، یک عکس برای ربات بفرست "
+        "تا file_id آن را بدهد.",
         parse_mode="HTML",
     )
 
@@ -1080,3 +1163,21 @@ async def pending_orders(message: Message):
 
     for order in orders:
         await notify_admin_order(message.bot, order.id)
+
+
+# --------------------------------------------------
+# Admin: get a photo's file_id (for the welcome banner)
+# Must stay last so purchase receipts are handled first.
+# --------------------------------------------------
+
+@router.message(F.photo, F.from_user.id == settings.admin_id)
+async def admin_photo_file_id(message: Message):
+    file_id = message.photo[-1].file_id
+
+    await message.answer(
+        "🖼 <b>file_id این عکس:</b>\n\n"
+        f"<code>{escape(file_id)}</code>\n\n"
+        "برای بنر خوش‌آمدگویی، این را در فایل env به‌شکل "
+        "<code>WELCOME_IMAGE=...</code> بگذار و ربات را دوباره اجرا کن.",
+        parse_mode="HTML",
+    )
