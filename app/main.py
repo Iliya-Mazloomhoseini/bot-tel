@@ -8,6 +8,7 @@ from aiogram.types import BotCommand, BotCommandScopeChat
 from app.config import settings, validate_settings
 from app.db import close_db, init_db
 from app.handlers import router
+from app.middlewares import PhoneGateMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,12 @@ async def main():
 
     bot = Bot(token=settings.bot_token)
     dispatcher = Dispatcher(storage=MemoryStorage())
+
+    # Users must share their phone before using anything else.
+    gate = PhoneGateMiddleware()
+    dispatcher.message.outer_middleware(gate)
+    dispatcher.callback_query.outer_middleware(gate)
+
     dispatcher.include_router(router)
 
     try:
