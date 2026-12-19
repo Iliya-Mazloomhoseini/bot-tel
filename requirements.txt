@@ -1,0 +1,6 @@
+aiogram>=3.13,<4
+SQLAlchemy>=2.0,<3
+asyncpg>=0.29
+python-dotenv>=1.0
+cryptography>=43
+greenlet>=3.0
