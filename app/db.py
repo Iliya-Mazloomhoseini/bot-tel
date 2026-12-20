@@ -2,9 +2,9 @@ import logging
 
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import (
-    create_async_engine,
-    async_sessionmaker,
     AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
 
@@ -17,12 +17,21 @@ class Base(DeclarativeBase):
     pass
 
 
+def normalize_db_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+asyncpg://", 1)
+
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+    return url
+
+
 engine = create_async_engine(
-    settings.database_url,
+    normalize_db_url(settings.database_url),
     pool_pre_ping=True,
     pool_recycle=1800,
 )
-
 
 Session = async_sessionmaker(
     bind=engine,
@@ -30,34 +39,57 @@ Session = async_sessionmaker(
     expire_on_commit=False,
 )
 
-
-# Old Gem columns. They are no longer part of the models, but on an
-# existing database they are NOT NULL without a default, which would make
-# every INSERT fail. We give them a default so the bot (and any old web
-# panel still reading them) keeps working. app.migrate --drop-gem removes
-# them for good.
-LEGACY_GEM_COLUMNS = (
+# Obsolete columns left in databases from older releases (Gem). They are
+# NOT NULL without a default, which would break every INSERT, so they get
+# a default. They are no longer used.
+LEGACY_UNUSED_COLUMNS = (
     ("novix_users", "gem_balance"),
     ("novix_products", "price_gem"),
     ("novix_orders", "amount_gem"),
 )
 
 
-def _add_missing_columns(conn):
-    """Add columns that the models have but the database does not.
+def _default_clause(column, dialect) -> str:
+    default = column.server_default
 
-    create_all() only creates missing tables, so databases created by the
-    previous version of the bot need this to get the new columns.
+    if default is None:
+        return ""
+
+    arg = getattr(default, "arg", None)
+
+    if arg is None:
+        return ""
+
+    if isinstance(arg, str):
+        escaped = arg.replace("'", "''")
+        return f" DEFAULT '{escaped}'"
+
+    try:
+        compiled = arg.compile(
+            dialect=dialect,
+            compile_kwargs={"literal_binds": True},
+        )
+    except Exception:
+        return ""
+
+    return f" DEFAULT {compiled}"
+
+
+def _update_schema(conn):
+    """Bring an existing database up to date without losing any data.
+
+    create_all() only creates missing tables, so databases made by an
+    older release need the new columns (and their indexes) added here.
     """
-    from app.models import Base as ModelsBase  # noqa: F401
-
     inspector = inspect(conn)
     dialect = conn.dialect
     quote = dialect.identifier_preparer.quote
-    existing_tables = set(inspector.get_table_names())
+    existing = set(inspector.get_table_names())
+    is_postgres = dialect.name == "postgresql"
+    can_index = dialect.name in ("postgresql", "sqlite")
 
     for table in Base.metadata.sorted_tables:
-        if table.name not in existing_tables:
+        if table.name not in existing:
             continue
 
         present = {c["name"] for c in inspector.get_columns(table.name)}
@@ -66,24 +98,35 @@ def _add_missing_columns(conn):
             if column.name in present:
                 continue
 
+            default = _default_clause(column, dialect)
+            not_null = " NOT NULL" if default and not column.nullable else ""
+            if_not_exists = "IF NOT EXISTS " if is_postgres else ""
+
             ddl = (
                 f"ALTER TABLE {quote(table.name)} "
-                f"ADD COLUMN {quote(column.name)} "
-                f"{column.type.compile(dialect=dialect)}"
+                f"ADD COLUMN {if_not_exists}{quote(column.name)} "
+                f"{column.type.compile(dialect=dialect)}{default}{not_null}"
             )
             logger.info("Schema update: %s", ddl)
             conn.execute(text(ddl))
 
+            if column.index and can_index:
+                index_name = f"ix_{table.name}_{column.name}"
+                conn.execute(
+                    text(
+                        f"CREATE INDEX IF NOT EXISTS {quote(index_name)} "
+                        f"ON {quote(table.name)} ({quote(column.name)})"
+                    )
+                )
+
     if dialect.name in ("postgresql", "mysql", "mariadb"):
-        for table_name, column_name in LEGACY_GEM_COLUMNS:
-            if table_name not in existing_tables:
+        for table_name, column_name in LEGACY_UNUSED_COLUMNS:
+            if table_name not in existing:
                 continue
 
-            columns = {
-                c["name"] for c in inspector.get_columns(table_name)
-            }
+            names = {c["name"] for c in inspector.get_columns(table_name)}
 
-            if column_name in columns:
+            if column_name in names:
                 conn.execute(
                     text(
                         f"ALTER TABLE {quote(table_name)} "
@@ -95,9 +138,9 @@ def _add_missing_columns(conn):
 async def init_db():
     from app import models  # noqa: F401
 
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
-        await connection.run_sync(_add_missing_columns)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_update_schema)
 
 
 async def close_db():

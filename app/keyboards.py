@@ -152,3 +152,50 @@ def admin_order_kb(order_id: int, product_type: str = ""):
             ),
         ]]
     )
+
+
+def factor_kb(order_id: int):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[
+            _inline("✅ تأیید", f"confirm:{order_id}", "success"),
+            _inline("❌ لغو خرید", f"cancelorder:{order_id}", "danger"),
+        ]]
+    )
+
+
+def stars_recipient_kb(username: str | None):
+    rows = []
+
+    if username:
+        rows.append([
+            _inline(
+                f"🙋 برای خودم (@{username})",
+                "stars_self",
+                "success",
+            )
+        ])
+
+    rows.append([_inline("❌ لغو خرید", "stars_cancel", "danger")])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def links_kb(links: dict):
+    rows = []
+
+    if links.get("news"):
+        rows.append([InlineKeyboardButton(
+            text="📢 کانال اخبار و قیمت‌ها", url=links["news"]
+        )])
+
+    if links.get("receipts"):
+        rows.append([InlineKeyboardButton(
+            text="🧾 کانال رسیدها", url=links["receipts"]
+        )])
+
+    if links.get("support"):
+        rows.append([InlineKeyboardButton(
+            text="💬 پشتیبانی", url=f"https://t.me/{links['support']}"
+        )])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None

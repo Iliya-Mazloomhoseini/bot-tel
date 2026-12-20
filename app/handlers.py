@@ -19,10 +19,13 @@ from app.keyboards import (
     admin_order_kb,
     back_kb,
     cancel_kb,
+    factor_kb,
+    links_kb,
     main_menu_kb,
     payment_kb,
     phone_request_kb,
     products_kb,
+    stars_recipient_kb,
 )
 from app.models import OPEN_STATUSES, PRODUCT_TYPES, Status
 from app.states import AdminFlow, UserFlow
@@ -95,6 +98,81 @@ async def notify_user(bot, user_id: int, text: str) -> bool:
     except Exception:
         logger.exception("Could not notify user %s", user_id)
         return False
+
+
+def factor_text(order) -> str:
+    if order.product_type == "stars":
+        title = "فاکتور خرید استارز"
+        amount_label = f"{order.quantity:,} استارز"
+    else:
+        title = "فاکتور خرید پرمیوم"
+        amount_label = order.product_name
+
+    return (
+        f"🧾 <b>{title}</b>\n"
+        f"{LINE}\n\n"
+        "<blockquote>"
+        f"📊 مقدار خرید: <b>{escape(amount_label)}</b>\n"
+        f"🔖 کد پیگیری: <code>{order.id}</code>\n"
+        f"💰 مبلغ فاکتور: <b>{order.amount_toman:,} تومان</b>\n"
+        f"💳 مبلغ نهایی: <b>{order.amount_toman:,} تومان</b>"
+        "</blockquote>\n"
+        "<blockquote>"
+        f"⭐ دریافت‌کننده: <code>{escape(order.recipient or '—')}</code>"
+        "</blockquote>\n\n"
+        "💡 اگر مورد تأیید است روی دکمه‌ی «تأیید» بزن."
+    )
+
+
+def receipt_channel_text(order, user) -> str:
+    """Text only, no photo. Ids are masked to protect buyers."""
+    if order.recipient:
+        who = services.mask_handle(order.recipient)
+    elif user and user.username:
+        who = services.mask_handle(user.username)
+    else:
+        who = f"***{str(order.telegram_id)[-3:]}"
+
+    icon = TYPE_ICONS.get(order.product_type, "🛒")
+
+    return (
+        f"✅ <b>سفارش #{order.id} تکمیل شد</b>\n"
+        f"{LINE}\n\n"
+        "<blockquote>"
+        f"{icon} محصول: <b>{escape(order.product_name)}</b>\n"
+        f"🎯 گیرنده: <code>{escape(who)}</code>\n"
+        f"💰 مبلغ: <b>{order.amount_toman:,} تومان</b>"
+        "</blockquote>\n\n"
+        f"🔒 {escape(settings.brand)}"
+    )
+
+
+async def post_receipt_to_channel(bot, order_id: int):
+    """Post the finished order to the receipts channel, only once."""
+    values = await services.get_settings("receipts_channel_id")
+    chat_id = services.parse_chat_id(values.get("receipts_channel_id"))
+
+    if chat_id is None:
+        return
+
+    if not await services.claim_channel_post(order_id):
+        return
+
+    order = await services.get_order(order_id)
+    user = await services.get_user(order.telegram_id) if order else None
+
+    if order is None:
+        return
+
+    try:
+        await bot.send_message(
+            chat_id,
+            receipt_channel_text(order, user),
+            parse_mode="HTML",
+        )
+    except Exception:
+        logger.exception("Could not post order %s to the channel", order_id)
+        await services.release_channel_post(order_id)
 
 
 def admin_caption(order, user, duplicates: int) -> str:
@@ -314,7 +392,8 @@ async def guide(message: Message):
         "💰 همه‌ی قیمت‌ها به تومان است.\n"
         "📦 وضعیت سفارش‌ها در بخش «سفارش‌های من» است.",
         parse_mode="HTML",
-        reply_markup=menu(message.from_user.id),
+        reply_markup=links_kb(await services.get_links())
+        or menu(message.from_user.id),
     )
 
 
@@ -322,9 +401,10 @@ async def guide(message: Message):
 @router.callback_query(F.data == "support")
 async def support(event: Message | CallbackQuery):
     text = "💬 برای پشتیبانی با ادمین فروشگاه در ارتباط باش."
+    links = await services.get_links()
 
-    if settings.support_username:
-        text += f"\n@{settings.support_username.lstrip('@')}"
+    if links["support"]:
+        text += f"\n@{links['support']}"
 
     if isinstance(event, CallbackQuery):
         await event.message.answer(text)
@@ -401,10 +481,41 @@ async def vpn_catalog(message: Message, state: FSMContext):
     await show_catalog(message, "vpn")
 
 
+def stars_intro_text(config) -> str:
+    return (
+        "⭐ <b>خرید استارز تلگرام</b>\n"
+        f"{LINE}\n\n"
+        "<blockquote>"
+        "✨ ارسال مستقیم به حساب خودت یا هر حسابی که بخواهی\n"
+        "🔒 با تأیید شماره‌ی موبایل\n"
+        "⚡ تحویل سریع بعد از تأیید رسید"
+        "</blockquote>\n\n"
+        f"💰 قیمت هر استارز: <b>{config.unit():,} تومان</b>\n"
+        f"📉 حداقل خرید: <b>{config.minimum:,} استارز</b>\n"
+        f"📈 حداکثر خرید: <b>{config.maximum:,} استارز</b>\n\n"
+        "✍️ تعداد استارز موردنظرت را به‌صورت عدد بفرست:"
+    )
+
+
 @router.message(F.text == "⭐ خرید استارز")
 async def stars_catalog(message: Message, state: FSMContext):
     await state.clear()
-    await show_catalog(message, "stars")
+    config = await services.get_stars_config()
+
+    if not config.ready:
+        await message.answer(
+            "⏳ قیمت استارز در حال به‌روزرسانی است.\n"
+            "چند دقیقه‌ی دیگر دوباره امتحان کن.",
+            reply_markup=menu(message.from_user.id),
+        )
+        return
+
+    await state.set_state(UserFlow.waiting_stars_quantity)
+    await message.answer(
+        stars_intro_text(config),
+        parse_mode="HTML",
+        reply_markup=cancel_kb(),
+    )
 
 
 @router.message(F.text == "👑 تلگرام پرمیوم")
@@ -413,7 +524,7 @@ async def premium_catalog(message: Message, state: FSMContext):
     await show_catalog(message, "premium")
 
 
-@router.callback_query(F.data.regexp(r"^back_(vpn|stars|premium)$"))
+@router.callback_query(F.data.regexp(r"^back_(vpn|premium)$"))
 async def back_to_catalog(callback: CallbackQuery):
     product_type = callback.data.split("_", 1)[1]
     text, markup = await catalog_content(product_type)
@@ -441,6 +552,14 @@ async def back_to_catalog(callback: CallbackQuery):
 @router.callback_query(F.data.regexp(r"^(vpn|stars|premium):\d+$"))
 async def product_selected(callback: CallbackQuery):
     product_type, raw_id = callback.data.split(":")
+
+    if product_type == "stars":
+        await callback.answer(
+            "برای خرید استارز از منوی «⭐ خرید استارز» استفاده کن.",
+            show_alert=True,
+        )
+        return
+
     product = await services.get_product(int(raw_id))
 
     if (
@@ -504,6 +623,16 @@ async def create_and_invoice(target, tg_user, state, product, recipient):
         return
 
     order = result.order
+
+    if product.product_type in RECIPIENT_TYPES:
+        await state.clear()
+        await target.answer(
+            factor_text(order),
+            parse_mode="HTML",
+            reply_markup=factor_kb(order.id),
+        )
+        return
+
     title = product.name + (f" برای {recipient}" if recipient else "")
 
     await state.set_state(UserFlow.waiting_product_receipt)
@@ -543,6 +672,7 @@ async def pay_start(callback: CallbackQuery, state: FSMContext):
         or not product.is_active
         or product.price_toman <= 0
         or product.product_type not in PRODUCT_TYPES
+        or product.product_type == "stars"
     ):
         await callback.answer("محصول در دسترس نیست.", show_alert=True)
         return
@@ -689,6 +819,205 @@ async def got_recipient(message: Message, state: FSMContext):
     )
 
 
+async def show_stars_factor(target, tg_user, state, quantity, recipient):
+    result = await services.create_stars_order(
+        tg_user.id,
+        quantity,
+        recipient,
+    )
+
+    if result.code == "range":
+        config = await services.get_stars_config()
+        await target.answer(
+            f"❌ تعداد باید بین {config.minimum:,} تا {config.maximum:,} باشد."
+        )
+        return
+
+    if not result.ok:
+        await state.clear()
+        await target.answer(
+            "⏳ قیمت استارز در حال به‌روزرسانی است؛ کمی بعد دوباره امتحان کن.",
+            reply_markup=menu(tg_user.id),
+        )
+        return
+
+    await state.clear()
+    await target.answer(
+        factor_text(result.order),
+        parse_mode="HTML",
+        reply_markup=factor_kb(result.order.id),
+    )
+
+
+@router.message(UserFlow.waiting_stars_quantity, F.text)
+async def got_stars_quantity(message: Message, state: FSMContext):
+    config = await services.get_stars_config()
+
+    try:
+        quantity = services.parse_quantity(message.text)
+    except ValueError:
+        await message.answer(
+            "❌ فقط عدد بفرست.\n"
+            f"بین {config.minimum:,} تا {config.maximum:,} استارز."
+        )
+        return
+
+    if quantity < config.minimum or quantity > config.maximum:
+        await message.answer(
+            f"❌ تعداد باید بین {config.minimum:,} تا {config.maximum:,} باشد."
+        )
+        return
+
+    await state.set_state(UserFlow.waiting_stars_recipient)
+    await state.update_data(stars_quantity=quantity)
+
+    await message.answer(
+        f"⭐ <b>{quantity:,} استارز</b>\n\n"
+        "🎯 یوزرنیم (مثل <code>@name</code>) یا آیدی عددی حسابی که "
+        "باید استارز بگیرد را بفرست:",
+        parse_mode="HTML",
+        reply_markup=stars_recipient_kb(message.from_user.username),
+    )
+
+
+@router.message(UserFlow.waiting_stars_quantity)
+async def stars_quantity_other(message: Message):
+    await message.answer("✍️ تعداد استارز را به‌صورت عدد بفرست.")
+
+
+@router.message(UserFlow.waiting_stars_recipient, F.text)
+async def got_stars_recipient(message: Message, state: FSMContext):
+    recipient = (message.text or "").strip()
+
+    if not RECIPIENT_PATTERN.match(recipient):
+        await message.answer(
+            "❌ شناسه نامعتبر است.\n"
+            "یوزرنیم (مثل @name) یا آیدی عددی بفرست."
+        )
+        return
+
+    data = await state.get_data()
+    quantity = data.get("stars_quantity")
+
+    if not quantity:
+        await state.clear()
+        await message.answer(
+            "دوباره از «⭐ خرید استارز» شروع کن.",
+            reply_markup=menu(message.from_user.id),
+        )
+        return
+
+    await show_stars_factor(
+        message,
+        message.from_user,
+        state,
+        quantity,
+        recipient,
+    )
+
+
+@router.message(UserFlow.waiting_stars_recipient)
+async def stars_recipient_other(message: Message):
+    await message.answer("🎯 یوزرنیم یا آیدی عددی را به‌صورت متن بفرست.")
+
+
+@router.callback_query(
+    UserFlow.waiting_stars_recipient,
+    F.data == "stars_self",
+)
+async def stars_for_self(callback: CallbackQuery, state: FSMContext):
+    username = callback.from_user.username
+    data = await state.get_data()
+    quantity = data.get("stars_quantity")
+
+    if not username or not quantity:
+        await callback.answer(
+            "یوزرنیم تلگرامت تنظیم نشده؛ آن را تایپ کن.",
+            show_alert=True,
+        )
+        return
+
+    await callback.answer()
+    await show_stars_factor(
+        callback.message,
+        callback.from_user,
+        state,
+        quantity,
+        f"@{username}",
+    )
+
+
+@router.callback_query(F.data == "stars_cancel")
+async def stars_cancel(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.message.answer(
+        "❌ خرید لغو شد.",
+        reply_markup=menu(callback.from_user.id),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^confirm:\d+$"))
+async def confirm_order(callback: CallbackQuery, state: FSMContext):
+    order = await services.get_awaiting_order(
+        int(callback.data.split(":")[1]),
+        callback.from_user.id,
+    )
+
+    if order is None:
+        await callback.answer(
+            "این فاکتور دیگر معتبر نیست.",
+            show_alert=True,
+        )
+        return
+
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
+    title = order.product_name + (
+        f" برای {order.recipient}" if order.recipient else ""
+    )
+
+    await state.set_state(UserFlow.waiting_product_receipt)
+    await state.update_data(order_id=order.id)
+
+    await callback.message.answer(
+        invoice_text(order.amount_toman, title, order.id),
+        parse_mode="HTML",
+        reply_markup=cancel_kb(),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cancelorder:\d+$"))
+async def cancel_order(callback: CallbackQuery, state: FSMContext):
+    done = await services.cancel_user_order(
+        int(callback.data.split(":")[1]),
+        callback.from_user.id,
+    )
+
+    await state.clear()
+
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
+    if done:
+        await callback.message.answer(
+            "❌ خرید لغو شد.",
+            reply_markup=menu(callback.from_user.id),
+        )
+        await callback.answer()
+    else:
+        await callback.answer(
+            "این فاکتور دیگر معتبر نیست.",
+            show_alert=True,
+        )
+
+
 @router.message(UserFlow.waiting_product_receipt, F.photo)
 async def got_receipt(message: Message, state: FSMContext):
     data = await state.get_data()
@@ -706,7 +1035,20 @@ async def got_receipt(message: Message, state: FSMContext):
         order_id,
         message.from_user.id,
         message.photo[-1].file_id,
+        message.photo[-1].file_unique_id,
     )
+
+    if result.code == "duplicate":
+        logger.warning(
+            "Reused receipt photo on order %s by user %s",
+            order_id,
+            message.from_user.id,
+        )
+        await message.answer(
+            "⚠️ این رسید قبلاً برای سفارش دیگری ثبت شده است.\n"
+            "رسید همین پرداخت را بفرست."
+        )
+        return
 
     if result.code == "limit":
         await state.clear()
@@ -894,6 +1236,7 @@ async def finish_approval(message: Message, state: FSMContext, order_id, text):
     )
 
     await close_admin_message(message.bot, order)
+    await post_receipt_to_channel(message.bot, order_id)
 
     if delivered:
         await message.answer(f"✅ سفارش #{order_id} تحویل داده شد.")
