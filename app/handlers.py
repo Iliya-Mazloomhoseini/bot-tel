@@ -1217,12 +1217,33 @@ async def finish_approval(message: Message, state: FSMContext, order_id, text):
     if order.recipient:
         lines.append(f"🎯 گیرنده: {escape(order.recipient)}")
 
+    # ⬇️⬇️⬇️ بخش اصلاح‌شده: تفکیک بر اساس نوع محصول ⬇️⬇️⬇️
     if code:
-        lines += [
-            "",
-            "🔑 <b>کد / کانفیگ شما:</b>",
-            f"<code>{escape(code)}</code>",
-        ]
+        if order.product_type == "vpn":
+            lines += [
+                "",
+                "🔑 <b>کد / کانفیگ شما:</b>",
+                f"<code>{escape(code)}</code>",
+            ]
+        elif order.product_type == "stars":
+            lines += [
+                "",
+                "⭐ <b>استارز شما با موفقیت شارژ شد!</b>",
+                f"<code>{escape(code)}</code>",
+            ]
+        elif order.product_type == "premium":
+            lines += [
+                "",
+                "👑 <b>اشتراک پرمیوم شما فعال شد!</b>",
+                f"<code>{escape(code)}</code>",
+            ]
+        else:
+            lines += [
+                "",
+                "🔑 <b>اطلاعات سفارش شما:</b>",
+                f"<code>{escape(code)}</code>",
+            ]
+    # ⬆️⬆️⬆️ پایان بخش اصلاح‌شده ⬆️⬆️⬆️
 
     if order.product_type == "vpn":
         lines += ["", "📡 دریافت دوباره: /subscription"]
@@ -1245,8 +1266,6 @@ async def finish_approval(message: Message, state: FSMContext, order_id, text):
             f"⚠️ سفارش #{order_id} ثبت شد اما پیام به کاربر نرسید "
             "(احتمالاً ربات را بلاک کرده)."
         )
-
-
 @router.callback_query(F.data.regexp(r"^approve:\d+$"))
 async def approve_start(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
