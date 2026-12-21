@@ -38,7 +38,10 @@ ALL_STATUSES = (
     Status.REJECTED,
     Status.CANCELLED,
 )
-PRODUCT_TYPES = ("vpn", "stars", "premium")
+PRODUCT_TYPES = ("vpn", "national", "stars", "premium")
+
+# Products that are delivered as a config (stored encrypted, can be re-sent).
+CONFIG_TYPES = ("vpn", "national")
 
 
 # IMPORTANT: this file must be identical in the bot and in the panel.

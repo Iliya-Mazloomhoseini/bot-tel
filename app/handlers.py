@@ -23,28 +23,27 @@ from app.keyboards import (
     links_kb,
     main_menu_kb,
     payment_kb,
-    phone_request_kb,
     products_kb,
     stars_recipient_kb,
 )
-from app.models import OPEN_STATUSES, PRODUCT_TYPES, Status
+from app.models import CONFIG_TYPES, OPEN_STATUSES, PRODUCT_TYPES, Status
 from app.states import AdminFlow, UserFlow
 
 router = Router()
 logger = logging.getLogger(__name__)
 
-# Every product needs a verified phone number before purchase.
-PHONE_REQUIRED = PRODUCT_TYPES
 RECIPIENT_TYPES = ("stars", "premium")
 
 TYPE_TITLES = {
     "vpn": "VPN",
+    "national": "نت ملی",
     "stars": "استارز",
     "premium": "پرمیوم",
 }
 
 TYPE_ICONS = {
     "vpn": "🚀",
+    "national": "🇮🇷",
     "stars": "⭐",
     "premium": "👑",
 }
@@ -175,15 +174,10 @@ async def post_receipt_to_channel(bot, order_id: int):
         await services.release_channel_post(order_id)
 
 
-def admin_caption(order, user, duplicates: int) -> str:
+def admin_caption(order, user) -> str:
     name = escape(user.first_name or "—") if user else "—"
     username = (
         f"@{escape(user.username)}" if user and user.username else "ندارد"
-    )
-    phone = (
-        f"<code>{escape(user.phone)}</code>"
-        if user and user.phone
-        else "ثبت نشده"
     )
 
     lines = [
@@ -204,16 +198,9 @@ def admin_caption(order, user, duplicates: int) -> str:
         "👤 <b>مشخصات خریدار</b>\n"
         f'نام: <a href="tg://user?id={order.telegram_id}">{name}</a>\n'
         f"یوزرنیم: {username}\n"
-        f"آیدی: <code>{order.telegram_id}</code>\n"
-        f"📱 شماره: {phone}"
+        f"آیدی: <code>{order.telegram_id}</code>"
         "</blockquote>",
     ]
-
-    if duplicates:
-        lines += [
-            "",
-            f"⚠️ این شماره در {duplicates} حساب دیگر هم ثبت شده!",
-        ]
 
     lines += [
         "",
@@ -231,15 +218,8 @@ async def notify_admin_order(bot, order_id: int):
         return
 
     user = await services.get_user(order.telegram_id)
-    duplicates = 0
 
-    if user and user.phone:
-        duplicates = await services.count_other_phone_accounts(
-            user.phone,
-            user.telegram_id,
-        )
-
-    caption = admin_caption(order, user, duplicates)
+    caption = admin_caption(order, user)
     keyboard = admin_order_kb(order.id, order.product_type)
 
     try:
@@ -284,13 +264,14 @@ async def close_admin_message(bot, order):
 # Start, home, cancel
 # --------------------------------------------------
 
-def welcome_text(need_phone: bool) -> str:
+def welcome_text() -> str:
     text = (
         f"✨ <b>به {escape(settings.brand)} خوش اومدی</b> ✨\n"
         f"{LINE}\n\n"
         "مرجع خرید سریع و امن سرویس‌های تلگرام و اینترنت 🌐\n\n"
         "<blockquote>"
         "🚀 VPN پرسرعت با کانفیگ اختصاصی\n"
+        "🇮🇷 کانفیگ نت ملی برای زمان قطع اینترنت\n"
         "👑 تلگرام پرمیوم برای حساب خودت\n"
         "⭐ استارز تلگرام با تحویل سریع\n"
         "📦 پیگیری لحظه‌ای سفارش‌ها"
@@ -298,33 +279,16 @@ def welcome_text(need_phone: bool) -> str:
         "⚡ تحویل سریع  •  🔒 پرداخت امن  •  💬 پشتیبانی"
     )
 
-    if need_phone:
-        text += (
-            "\n\n📱 <b>قدم اول: تأیید شماره</b>\n"
-            "<blockquote>"
-            "برای امنیت خریدها و جلوگیری از کلاهبرداری، شماره و آیدی "
-            "تلگرامت یک‌بار ثبت می‌شود. فقط یک ضربه روی دکمه‌ی "
-            "زیر کافی است 👇"
-            "</blockquote>"
-        )
-    else:
-        text += "\n\n👇 از منوی زیر انتخاب کن:"
-
-    return text
+    return text + "\n\n👇 از منوی زیر انتخاب کن:"
 
 
 @router.message(CommandStart())
 async def start(message: Message, state: FSMContext):
     await state.clear()
-    user = await services.touch_user(message.from_user)
+    await services.touch_user(message.from_user)
 
-    need_phone = not user.phone
-    text = welcome_text(need_phone)
-
-    if need_phone:
-        keyboard = phone_request_kb()
-    else:
-        keyboard = menu(message.from_user.id)
+    text = welcome_text()
+    keyboard = menu(message.from_user.id)
 
     if settings.welcome_image:
         try:
@@ -385,9 +349,8 @@ async def guide(message: Message):
         f"{LINE}\n\n"
         "<blockquote>"
         "❶ محصول موردنظرت را انتخاب کن.\n"
-        "❷ شماره‌ات را با دکمه‌ی رسمی تلگرام تأیید کن.\n"
-        "❸ مبلغ را کارت‌به‌کارت پرداخت کن و عکس رسید را بفرست.\n"
-        "❹ بعد از بررسی، کد یا سرویس همین‌جا برایت ارسال می‌شود."
+        "❷ مبلغ را کارت‌به‌کارت پرداخت کن و عکس رسید را بفرست.\n"
+        "❸ بعد از بررسی، کد یا سرویس همین‌جا برایت ارسال می‌شود."
         "</blockquote>\n\n"
         "💰 همه‌ی قیمت‌ها به تومان است.\n"
         "📦 وضعیت سفارش‌ها در بخش «سفارش‌های من» است.",
@@ -428,12 +391,22 @@ CATALOG_TEXTS = {
         "</blockquote>\n\n"
         "👇 پلن موردنظرت را انتخاب کن:"
     ),
+    "national": (
+        "🇮🇷 <b>کانفیگ نت ملی</b>\n"
+        f"{LINE}\n\n"
+        "<blockquote>"
+        "📶 اتصال پایدار هنگام قطع اینترنت بین‌الملل\n"
+        "🔐 کانفیگ اختصاصی\n"
+        "⚡ تحویل سریع"
+        "</blockquote>\n\n"
+        "👇 پلن موردنظرت را انتخاب کن:"
+    ),
     "stars": (
         "⭐ <b>فروشگاه استارز تلگرام</b>\n"
         f"{LINE}\n\n"
         "<blockquote>"
         "✨ ارسال مستقیم به حساب تو\n"
-        "🔒 با تأیید شماره‌ی موبایل"
+        "⚡ تحویل سریع بعد از تأیید رسید"
         "</blockquote>\n\n"
         "👇 بسته‌ی موردنظرت را انتخاب کن:"
     ),
@@ -443,7 +416,7 @@ CATALOG_TEXTS = {
         "<blockquote>"
         "✨ انتخاب مدت اشتراک\n"
         "🎁 فعال‌سازی برای حساب موردنظر\n"
-        "🔒 با تأیید شماره‌ی موبایل"
+        "⚡ تحویل سریع بعد از تأیید رسید"
         "</blockquote>\n\n"
         "👇 پلن موردنظرت را انتخاب کن:"
     ),
@@ -481,13 +454,18 @@ async def vpn_catalog(message: Message, state: FSMContext):
     await show_catalog(message, "vpn")
 
 
+@router.message(F.text == "🇮🇷 کانفیگ نت ملی")
+async def national_catalog(message: Message, state: FSMContext):
+    await state.clear()
+    await show_catalog(message, "national")
+
+
 def stars_intro_text(config) -> str:
     return (
         "⭐ <b>خرید استارز تلگرام</b>\n"
         f"{LINE}\n\n"
         "<blockquote>"
         "✨ ارسال مستقیم به حساب خودت یا هر حسابی که بخواهی\n"
-        "🔒 با تأیید شماره‌ی موبایل\n"
         "⚡ تحویل سریع بعد از تأیید رسید"
         "</blockquote>\n\n"
         f"💰 قیمت هر استارز: <b>{config.unit():,} تومان</b>\n"
@@ -524,7 +502,7 @@ async def premium_catalog(message: Message, state: FSMContext):
     await show_catalog(message, "premium")
 
 
-@router.callback_query(F.data.regexp(r"^back_(vpn|premium)$"))
+@router.callback_query(F.data.regexp(r"^back_(vpn|national|premium)$"))
 async def back_to_catalog(callback: CallbackQuery):
     product_type = callback.data.split("_", 1)[1]
     text, markup = await catalog_content(product_type)
@@ -549,7 +527,7 @@ async def back_to_catalog(callback: CallbackQuery):
     await callback.answer()
 
 
-@router.callback_query(F.data.regexp(r"^(vpn|stars|premium):\d+$"))
+@router.callback_query(F.data.regexp(r"^(vpn|national|stars|premium):\d+$"))
 async def product_selected(callback: CallbackQuery):
     product_type, raw_id = callback.data.split(":")
 
@@ -604,7 +582,7 @@ async def product_selected(callback: CallbackQuery):
 
 
 # --------------------------------------------------
-# Purchase flow: phone -> recipient -> invoice -> receipt
+# Purchase flow: recipient -> invoice -> receipt
 # --------------------------------------------------
 
 async def create_and_invoice(target, tg_user, state, product, recipient):
@@ -677,115 +655,13 @@ async def pay_start(callback: CallbackQuery, state: FSMContext):
         await callback.answer("محصول در دسترس نیست.", show_alert=True)
         return
 
-    user = await services.touch_user(callback.from_user)
+    await services.touch_user(callback.from_user)
 
     await state.clear()
     await state.update_data(product_id=product.id)
 
-    if product.product_type in PHONE_REQUIRED and not user.phone:
-        await state.set_state(UserFlow.waiting_phone)
-
-        await callback.message.answer(
-            "📱 <b>تأیید شماره‌ی موبایل</b>\n"
-            f"{LINE}\n\n"
-            "<blockquote>"
-            "برای امنیت خریدت و جلوگیری از کلاهبرداری، شماره و آیدی "
-            "تلگرامت یک‌بار ثبت می‌شود. فقط یک ضربه روی دکمه‌ی "
-            "زیر کافی است 👇"
-            "</blockquote>",
-            parse_mode="HTML",
-            reply_markup=phone_request_kb(),
-        )
-        await callback.answer()
-        return
-
     await callback.answer()
     await proceed_order(callback.message, callback.from_user, state, product)
-
-
-@router.message(UserFlow.waiting_phone, F.contact)
-async def got_phone(message: Message, state: FSMContext):
-    contact = message.contact
-
-    # Only the user's own contact is accepted, never a forwarded one.
-    if contact.user_id != message.from_user.id:
-        await message.answer(
-            "❌ فقط شماره‌ی خودت پذیرفته می‌شود. "
-            "با دکمه‌ی «ارسال شماره‌ی من» بفرست.",
-            reply_markup=phone_request_kb(),
-        )
-        return
-
-    phone = services.normalize_phone(contact.phone_number)
-
-    if not services.phone_allowed(phone):
-        await message.answer(
-            "❌ فقط شماره‌های ایران (۹۸+) پذیرفته می‌شوند.\n"
-            "اگر مشکلی داری با پشتیبانی تماس بگیر.",
-            reply_markup=phone_request_kb(),
-        )
-        return
-
-    await services.touch_user(message.from_user)
-    await services.save_phone(message.from_user.id, phone)
-
-    data = await state.get_data()
-    product = await services.get_product(data.get("product_id"))
-
-    await message.answer("✅ شماره‌ات تأیید و ثبت شد.")
-
-    if product is None or not product.is_active:
-        await state.clear()
-        await message.answer(
-            "این محصول دیگر فعال نیست.",
-            reply_markup=menu(message.from_user.id),
-        )
-        return
-
-    await proceed_order(message, message.from_user, state, product)
-
-
-@router.message(UserFlow.waiting_phone)
-async def phone_other(message: Message):
-    await message.answer(
-        "📱 لطفاً با دکمه‌ی «ارسال شماره‌ی من» شماره‌ات را بفرست.",
-        reply_markup=phone_request_kb(),
-    )
-
-
-# Phone shared from the welcome screen (no purchase in progress).
-@router.message(F.contact)
-async def contact_shared(message: Message):
-    contact = message.contact
-
-    if contact.user_id != message.from_user.id:
-        await message.answer(
-            "❌ فقط شماره‌ی خودت پذیرفته می‌شود. "
-            "با دکمه‌ی «ارسال شماره‌ی من» بفرست.",
-            reply_markup=phone_request_kb(),
-        )
-        return
-
-    phone = services.normalize_phone(contact.phone_number)
-
-    if not services.phone_allowed(phone):
-        await message.answer(
-            "❌ فقط شماره‌های ایران (۹۸+) پذیرفته می‌شوند.\n"
-            "اگر مشکلی داری با پشتیبانی تماس بگیر.",
-            reply_markup=phone_request_kb(),
-        )
-        return
-
-    await services.touch_user(message.from_user)
-    await services.save_phone(message.from_user.id, phone)
-
-    await message.answer(
-        "✅ <b>شماره‌ات تأیید شد!</b>\n"
-        f"{LINE}\n\n"
-        "حالا می‌تونی خرید کنی. از منوی زیر انتخاب کن 👇",
-        parse_mode="HTML",
-        reply_markup=menu(message.from_user.id),
-    )
 
 
 @router.message(UserFlow.waiting_premium_recipient)
@@ -1108,7 +984,7 @@ async def my_orders(event: Message | CallbackQuery):
                 f"{STATUS_NAMES.get(order.status, escape(order.status))}"
             )
 
-        lines.append("📡 دریافت دوباره‌ی کانفیگ VPN: /subscription")
+        lines.append("📡 دریافت دوباره‌ی کانفیگ VPN و نت ملی: /subscription")
 
         await target.answer("\n\n".join(lines), parse_mode="HTML")
 
@@ -1118,10 +994,10 @@ async def my_orders(event: Message | CallbackQuery):
 
 @router.message(Command("subscription"))
 async def subscription_command(message: Message):
-    orders = await services.completed_vpn_orders(message.from_user.id)
+    orders = await services.completed_config_orders(message.from_user.id)
 
     if not orders:
-        await message.answer("هنوز سرویس VPN تکمیل‌شده‌ای نداری.")
+        await message.answer("هنوز سرویس تکمیل‌شده‌ای نداری.")
         return
 
     for order in orders:
@@ -1135,7 +1011,7 @@ async def subscription_command(message: Message):
         )
 
         await message.answer(
-            "📡 <b>سرویس VPN</b>\n"
+            f"📡 <b>سرویس {TYPE_TITLES.get(order.product_type, 'VPN')}</b>\n"
             f"سفارش: #{order.id}\n"
             f"نام سرویس: {escape(order.product_name)}",
             parse_mode="HTML",
@@ -1181,7 +1057,7 @@ async def finish_approval(message: Message, state: FSMContext, order_id, text):
 
     text = (text or "").strip()
 
-    if order.product_type == "vpn":
+    if order.product_type in CONFIG_TYPES:
         if len(text) < 5:
             await message.answer(
                 "کانفیگ معتبر نیست؛ دوباره ارسال کن."
@@ -1225,6 +1101,12 @@ async def finish_approval(message: Message, state: FSMContext, order_id, text):
                 "🔑 <b>کد / کانفیگ شما:</b>",
                 f"<code>{escape(code)}</code>",
             ]
+        elif order.product_type == "national":
+            lines += [
+                "",
+                "🇮🇷 <b>کانفیگ نت ملی شما:</b>",
+                f"<code>{escape(code)}</code>",
+            ]
         elif order.product_type == "stars":
             lines += [
                 "",
@@ -1245,7 +1127,7 @@ async def finish_approval(message: Message, state: FSMContext, order_id, text):
             ]
     # ⬆️⬆️⬆️ پایان بخش اصلاح‌شده ⬆️⬆️⬆️
 
-    if order.product_type == "vpn":
+    if order.product_type in CONFIG_TYPES:
         lines += ["", "📡 دریافت دوباره: /subscription"]
 
     lines += ["", f"از خریدت ممنونیم 💙 {escape(settings.brand)}"]
@@ -1286,8 +1168,8 @@ async def approve_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(AdminFlow.waiting_config)
     await state.update_data(order_id=order_id)
 
-    if order.product_type == "vpn":
-        prompt = "کانفیگ VPN را بفرست."
+    if order.product_type in CONFIG_TYPES:
+        prompt = f"کانفیگ {TYPE_TITLES[order.product_type]} را بفرست."
     else:
         prompt = "کد یا پیام تحویل را بفرست (یا - برای بدون کد)."
 
@@ -1418,7 +1300,7 @@ async def admin_panel(message: Message):
         f"{LINE}\n\n"
         "➕ افزودن محصول:\n"
         "<code>/addproduct نوع | نام | قیمت_تومان | توضیحات</code>\n"
-        "نوع: vpn یا stars یا premium\n\n"
+        "نوع: vpn یا national یا stars یا premium\n\n"
         "/products — فهرست محصولات\n"
         "/pending — سفارش‌های در انتظار\n\n"
         "🖼 برای گذاشتن بنر خوش‌آمدگویی، یک عکس برای ربات بفرست "
@@ -1439,7 +1321,7 @@ async def add_product(message: Message):
         await message.answer(
             "فرمت دستور:\n"
             "/addproduct نوع | نام | قیمت_تومان | توضیحات\n"
-            "نوع: vpn یا stars یا premium"
+            "نوع: vpn یا national یا stars یا premium"
         )
         return
 

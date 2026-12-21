@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.db import Session
 from app.models import (
+    CONFIG_TYPES,
     OPEN_STATUSES,
     Order,
     PricingSettings,
@@ -31,26 +32,6 @@ def parse_int(raw: str) -> int:
     cleaned = (raw or "").translate(_PERSIAN).translate(_ARABIC)
     cleaned = cleaned.replace(" ", "").replace("٬", "").replace(",", "")
     return int(cleaned)
-
-
-def normalize_phone(raw: str) -> str:
-    digits = re.sub(r"\D", "", raw or "")
-
-    if digits.startswith("00"):
-        digits = digits[2:]
-
-    return f"+{digits}" if digits else ""
-
-
-def phone_allowed(phone: str) -> bool:
-    """Iranian numbers look like +98 followed by 10 digits."""
-    if not phone:
-        return False
-
-    if settings.require_iran_phone:
-        return bool(re.fullmatch(r"\+98\d{10}", phone))
-
-    return bool(re.fullmatch(r"\+\d{8,15}", phone))
 
 
 # --------------------------------------------------
@@ -203,37 +184,6 @@ async def get_user(telegram_id: int) -> User | None:
             select(User).where(User.telegram_id == telegram_id)
         )
         return result.scalar_one_or_none()
-
-
-async def save_phone(telegram_id: int, phone: str) -> User | None:
-    async with Session() as session:
-        result = await session.execute(
-            select(User).where(User.telegram_id == telegram_id)
-        )
-        user = result.scalar_one_or_none()
-
-        if user is None:
-            return None
-
-        user.phone = phone
-        user.phone_verified_at = utcnow()
-
-        await session.commit()
-        return user
-
-
-async def count_other_phone_accounts(phone: str, telegram_id: int) -> int:
-    """How many OTHER telegram accounts registered the same phone."""
-    if not phone:
-        return 0
-
-    async with Session() as session:
-        result = await session.execute(
-            select(func.count())
-            .select_from(User)
-            .where(User.phone == phone, User.telegram_id != telegram_id)
-        )
-        return int(result.scalar_one())
 
 
 # --------------------------------------------------
@@ -493,13 +443,13 @@ async def user_orders(telegram_id: int, limit: int = 15) -> list[Order]:
         return list(result.scalars().all())
 
 
-async def completed_vpn_orders(telegram_id: int) -> list[Order]:
+async def completed_config_orders(telegram_id: int) -> list[Order]:
     async with Session() as session:
         result = await session.execute(
             select(Order)
             .where(
                 Order.telegram_id == telegram_id,
-                Order.product_type == "vpn",
+                Order.product_type.in_(CONFIG_TYPES),
                 Order.status == Status.COMPLETED,
                 Order.config_encrypted.is_not(None),
             )
@@ -516,7 +466,7 @@ async def get_user_config(order_id: int, telegram_id: int):
         if (
             order is None
             or order.telegram_id != telegram_id
-            or order.product_type != "vpn"
+            or order.product_type not in CONFIG_TYPES
             or order.status != Status.COMPLETED
             or not order.config_encrypted
         ):

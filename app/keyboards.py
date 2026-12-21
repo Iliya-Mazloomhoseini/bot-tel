@@ -15,6 +15,7 @@ _REPLY_STYLE_OK = "style" in KeyboardButton.model_fields
 
 PRODUCT_ICONS = {
     "vpn": "🚀",
+    "national": "🇮🇷",
     "stars": "⭐",
     "premium": "👑",
 }
@@ -29,15 +30,8 @@ def _inline(text: str, callback_data: str, style: str | None = None):
     return InlineKeyboardButton(**data)
 
 
-def _reply(
-    text: str,
-    style: str | None = None,
-    request_contact: bool = False,
-):
+def _reply(text: str, style: str | None = None):
     data = {"text": text}
-
-    if request_contact:
-        data["request_contact"] = True
 
     if style and settings.button_colors and _REPLY_STYLE_OK:
         data["style"] = style
@@ -49,16 +43,17 @@ def main_menu_kb(is_admin: bool = False):
     rows = [
         [
             _reply("🚀 خرید VPN", "primary"),
+            _reply("🇮🇷 کانفیگ نت ملی", "primary"),
+        ],
+        [
             _reply("👑 تلگرام پرمیوم", "primary"),
-        ],
-        [
             _reply("⭐ خرید استارز", "primary"),
-            _reply("📦 سفارش‌های من"),
         ],
         [
+            _reply("📦 سفارش‌های من"),
             _reply("📖 راهنما"),
-            _reply("💬 پشتیبانی"),
         ],
+        [_reply("💬 پشتیبانی")],
     ]
 
     if is_admin:
@@ -81,23 +76,6 @@ def cancel_kb():
     return ReplyKeyboardMarkup(
         keyboard=[[_reply("❌ انصراف", "danger")]],
         resize_keyboard=True,
-    )
-
-
-def phone_request_kb():
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                _reply(
-                    "📱 ارسال شماره‌ی من",
-                    "success",
-                    request_contact=True,
-                )
-            ],
-            [_reply("🏠 صفحه اصلی")],
-        ],
-        resize_keyboard=True,
-        one_time_keyboard=True,
     )
 
 

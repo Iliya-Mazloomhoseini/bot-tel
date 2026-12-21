@@ -41,10 +41,6 @@ class Settings:
     welcome_image = get_env("WELCOME_IMAGE")  # Telegram file_id or https URL
     button_colors = get_bool_env("BUTTON_COLORS", True)
 
-    # Phone verification (anti-phishing)
-    # When enabled, only Iranian numbers (+98) are accepted.
-    require_iran_phone = get_bool_env("REQUIRE_IRAN_PHONE", True)
-
     # Limits
     max_pending_orders = get_int_env("MAX_PENDING_ORDERS", 5)
 
